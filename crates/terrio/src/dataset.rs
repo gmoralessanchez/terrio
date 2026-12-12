@@ -3185,12 +3185,12 @@ mod tests {
         }
         #[cfg(feature = "gdal")]
         {
-            let ftp_dxf = "ftp://user:FAKE-TOKEN@example.com/missing/out.dxf";
+            let ftp_gdb = "ftp://user:FAKE-TOKEN@example.com/missing/out.gdb";
             check(
                 "write_vector(gdal)",
-                ftp_dxf,
-                "ftp://example.com/missing/out.dxf",
-                super::write_vector(layers, ftp_dxf, &Default::default()),
+                ftp_gdb,
+                "ftp://example.com/missing/out.gdb",
+                super::write_vector(layers, ftp_gdb, &Default::default()),
             );
         }
         for (call, shown, error) in errors {

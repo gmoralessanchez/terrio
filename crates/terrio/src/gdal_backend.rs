@@ -449,7 +449,8 @@ pub fn write_vector(
     let mut ds = unsafe {
         let h = gdal_sys::GDALCreate(target.c_driver(), c_path.as_ptr(), 0, 0, 0, gdal_sys::GDALDataType::GDT_Unknown, options.as_ptr());
         if h.is_null() {
-            return Err(Error::InvalidData(format!("GDAL cannot create '{shown}': {}", last_error().unwrap_or_default())));
+            let detail = last_error().unwrap_or_default();
+            return Err(Error::InvalidData(format!("GDAL cannot create '{shown}': {}", crate::vsi::redact_diagnostic_location(&detail))));
         }
         GdalDataset::from_c_dataset(h)
     };
@@ -465,7 +466,7 @@ pub fn write_vector(
     ds.flush_cache().map_err(gdal_err)?;
     drop(ds);
     if let Some(e) = last_failure() {
-        return Err(Error::InvalidData(format!("GDAL: writing '{shown}': {e}")));
+        return Err(Error::InvalidData(format!("GDAL: writing '{shown}': {}", crate::vsi::redact_diagnostic_location(&e))));
     }
     Ok(())
 }
