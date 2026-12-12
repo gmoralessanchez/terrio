@@ -3699,15 +3699,25 @@ mod tests {
             ("ftp://user:FAKE-TOKEN@127.0.0.1/dem.adf", "ftp://127.0.0.1/dem.adf"),
             ("ftp://user:FAKE-TOKEN@127.0.0.1/dem.hgt", "ftp://127.0.0.1/dem.hgt"),
             ("ftp://user:FAKE-TOKEN@127.0.0.1/dem.zarr", "ftp://127.0.0.1/dem.zarr"),
+            ("ftp://127.0.0.1/dem.jp2#sig=FAKE-TOKEN", "ftp://127.0.0.1/dem.jp2#<redacted>"),
             ("NETCDF:\"gcs://bucket/dem.nc?X-Goog-Signature=FAKE-TOKEN\":elevation", "gcs://bucket/dem.nc?<redacted>"),
+            ("NETCDF:\"gcs://bucket/dem.nc#sig=FAKE-TOKEN\":elevation", "gcs://bucket/dem.nc#<redacted>"),
             ("HDF5:\"ftp://user:FAKE-TOKEN@127.0.0.1/dem.h5\"://elevation", "ftp://127.0.0.1/dem.h5"),
             ("ZARR:\"gcs://bucket/dem.zarr?X-Goog-Signature=FAKE-TOKEN\"", "gcs://bucket/dem.zarr?<redacted>"),
+            (
+                "ZARR:\"/vsizip/https://user:FAKE-TOKEN@127.0.0.1/a.zip?sig=FAKE-TOKEN/dem.zarr\"",
+                "/vsizip/https://127.0.0.1/a.zip?<redacted>",
+            ),
             ("GTIFF_DIR:1:/vsis3_streaming/bucket/dem.tif?X-Amz-Signature=FAKE-TOKEN", "/vsis3_streaming/bucket/dem.tif?<redacted>"),
         ];
-        let local = ["jp2", "nc", "h5", "adf", "hgt", "zarr"].map(|ext| format!("cut?token=literal.{ext}"));
-        let local = local.iter().map(|name| (name.as_str(), name.as_str()));
-        let wrapped = ("NETCDF:\"cut?token=literal.nc\":elevation", "cut?token=literal.nc");
-        for (name, shown) in locations.into_iter().chain(local).chain([wrapped]) {
+        let local_query = ["jp2", "nc", "h5", "adf", "hgt", "zarr"].map(|ext| format!("cut?token=literal.{ext}"));
+        let local_fragment = ["jp2", "nc", "h5", "adf", "hgt", "zarr"].map(|ext| format!("cut#sig=literal.{ext}"));
+        let local = local_query.iter().chain(local_fragment.iter()).map(|name| (name.as_str(), name.as_str()));
+        let wrapped = [
+            ("NETCDF:\"cut?token=literal.nc\":elevation", "cut?token=literal.nc"),
+            ("NETCDF:\"cut#sig=literal.nc\":elevation", "cut#sig=literal.nc"),
+        ];
+        for (name, shown) in locations.into_iter().chain(local).chain(wrapped) {
             let errors = [
                 ("open", crate::open(name).err()),
                 ("open_raster", crate::open_raster(name).err()),

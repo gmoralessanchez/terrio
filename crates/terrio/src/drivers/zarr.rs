@@ -2691,19 +2691,24 @@ fn axes(a: &Array, attrs: &[&Value]) -> (usize, usize) {
     (find(X_NAMES, nd - 1), find(Y_NAMES, nd - 2))
 }
 
+fn redact_local_error(node: &Node, path: &Path, err: Error) -> Error {
+    // Errors name the node by its absolute store path and key; a name written as a location is
+    // named as shown instead, without its credentials.
+    let given = path.to_string_lossy();
+    let shown = crate::vfs::shown_local_path(&given);
+    match err {
+        Error::InvalidData(m) if shown != given => {
+            let full = node.display();
+            Error::InvalidData(m.replace(&full, &shown).replace(node.store_and_key().0, &shown))
+        }
+        e => e,
+    }
+}
+
 /// Reads a local Zarr store or array as a raster.
 pub(crate) fn read(path: &Path) -> Result<RasterDataset> {
     let node = Node::local(path);
-    read_node(&node).map_err(|e| {
-        // Errors name the store by its absolute path; a name written as a location is named as
-        // shown instead, without its credentials.
-        let given = path.to_string_lossy();
-        let shown = crate::vfs::shown_local_path(&given);
-        match e {
-            Error::InvalidData(m) if shown != given => Error::InvalidData(m.replace(node.store_and_key().0, &shown)),
-            e => e,
-        }
-    })
+    read_node(&node).map_err(|e| redact_local_error(&node, path, e))
 }
 
 fn read_node(node: &Node) -> Result<RasterDataset> {
@@ -2751,14 +2756,14 @@ fn open_name(store: &str, array: Option<&str>) -> Result<Node> {
     let node = match &loc {
         crate::vfs::Location::Local(p) => {
             if !is_zarr(p) {
-                return Err(bad(format!("{} is not a Zarr store", crate::vfs::shown_local_path(&p.to_string_lossy()))));
+                return Err(bad(format!("{} is not a Zarr store", crate::vfs::shown_path(p))));
             }
             Node::local(p)
         }
         // Named as given (`az://`, `s3://`...), so that its subdatasets' names open the same way.
         #[cfg(remote)]
         crate::vfs::Location::Url(_) | crate::vfs::Location::S3 { .. } => Node::remote_named(&loc, store)?,
-        _ => return Err(Error::Unsupported(format!("Zarr stores at '{store}' are not supported"))),
+        _ => return Err(Error::Unsupported(format!("Zarr stores at '{}' are not supported", crate::vfs::shown_local_path(store)))),
     };
     Ok(match array {
         Some(a) => node.join(a.trim_start_matches('/')),
@@ -5013,5 +5018,19 @@ mod tests {
         // Uncancelled sampled read still succeeds and preserves sparse chunk selection.
         let ok = lazy.read_sampled_with_cancel(&cols, &rows, &crate::WindowOptions::default(), None).unwrap();
         assert!(ok.is_some());
+    }
+
+    #[test]
+    fn local_error_redacts_complete_node_path_when_root_is_an_ancestor_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let ancestor = dir.path().join("ftp:");
+        std::fs::create_dir_all(&ancestor).unwrap();
+        std::fs::write(ancestor.join(".zgroup"), r#"{"zarr_format": 2}"#).unwrap();
+        let node = Node::local(&ancestor).join("user:FAKE-TOKEN@127.0.0.1/missing.zarr");
+        let err = read_node(&node).unwrap_err();
+        let redacted = redact_local_error(&node, Path::new("ftp://user:FAKE-TOKEN@127.0.0.1/missing.zarr"), err);
+        let msg = redacted.to_string();
+        assert!(msg.contains("ftp://127.0.0.1/missing.zarr"), "expected redacted location: {msg}");
+        assert!(!msg.contains("FAKE-TOKEN") && !msg.contains("user:"), "leaked credentials: {msg}");
     }
 }

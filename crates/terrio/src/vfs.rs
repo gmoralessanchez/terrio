@@ -121,6 +121,14 @@ pub(crate) fn shown_local_path(path: &str) -> std::borrow::Cow<'_, str> {
     if written_as_location(path) || wraps_location(path) { crate::vsi::redact_diagnostic_location(path) } else { path.into() }
 }
 
+/// [`shown_local_path`] for a [`Path`].
+pub(crate) fn shown_path(path: &Path) -> std::borrow::Cow<'_, str> {
+    match path.to_str() {
+        Some(s) => shown_local_path(s),
+        None => std::borrow::Cow::Owned(shown_local_path(&path.to_string_lossy()).into_owned()),
+    }
+}
+
 /// Whether `name` is written as a location: it starts with a URL scheme of two characters or more
 /// (unlike a drive letter) and `://` (`ftp://...`), or with a `/vsi<name>/` virtual file system
 /// prefix (`/vsis3_streaming/...`).
