@@ -694,7 +694,7 @@ fn read_file(f: &NcFile, path: &Path, hdf5: &dyn Fn() -> Option<hdf5_reader::Hdf
     let crs = grid_mapping.and_then(grid_mapping_crs);
     // Geolocation arrays: the CF `coordinates` (or 2D `lon` and `lat` on the variable's
     // dimensions), NASA's ocean color and EMIT layouts, or irregular longitude and latitude axes.
-    let file = crate::vfs::shown_path(path);
+    let file = path.display().to_string();
     let mut geolocation = None;
     if nd >= 2 {
         match cf_geolocation(f, var_ref, var) {

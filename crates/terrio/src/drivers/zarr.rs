@@ -2823,14 +2823,19 @@ fn axes(a: &Array, attrs: &[&Value]) -> (usize, usize) {
 }
 
 fn redact_local_error(node: &Node, path: &Path, err: Error) -> Error {
-    // Errors name the node by its absolute store path and key; a name written as a location is
+    // Errors name the node by its absolute store path and/or key; a name written as a location is
     // named as shown instead, without its credentials.
     let given = path.to_string_lossy();
     let shown = crate::vfs::shown_local_path(&given);
     match err {
         Error::InvalidData(m) if shown != given => {
             let full = node.display();
-            Error::InvalidData(m.replace(&full, &shown).replace(node.store_and_key().0, &shown))
+            let (store, key) = node.store_and_key();
+            let mut out = m.replace(&full, &shown).replace(store, &shown);
+            if !key.is_empty() {
+                out = out.replace(key, &shown);
+            }
+            Error::InvalidData(out)
         }
         e => e,
     }
@@ -5391,6 +5396,16 @@ mod tests {
         std::fs::create_dir_all(&ancestor).unwrap();
         std::fs::write(ancestor.join(".zgroup"), r#"{"zarr_format": 2}"#).unwrap();
         let node = Node::local(&ancestor).join("user:FAKE-TOKEN@127.0.0.1/missing.zarr");
+        let err = read_node(&node).unwrap_err();
+        let redacted = redact_local_error(&node, Path::new("ftp://user:FAKE-TOKEN@127.0.0.1/missing.zarr"), err);
+        let msg = redacted.to_string();
+        assert!(msg.contains("ftp://127.0.0.1/missing.zarr"), "expected redacted location: {msg}");
+        assert!(!msg.contains("FAKE-TOKEN") && !msg.contains("user:"), "leaked credentials: {msg}");
+
+        // Also cover Store::json errors that format the node-relative key separately from store.name.
+        let bad_leaf = ancestor.join("user:FAKE-TOKEN@127.0.0.1/missing.zarr");
+        std::fs::create_dir_all(&bad_leaf).unwrap();
+        std::fs::write(bad_leaf.join(".zarray"), "{not json").unwrap();
         let err = read_node(&node).unwrap_err();
         let redacted = redact_local_error(&node, Path::new("ftp://user:FAKE-TOKEN@127.0.0.1/missing.zarr"), err);
         let msg = redacted.to_string();
