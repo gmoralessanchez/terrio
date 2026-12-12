@@ -329,12 +329,15 @@ fn parses_locations() {
 }
 
 /// Catches an S3 object or directory whose key holds a `?` named, in an error or a copy report's
-/// entry, with what follows the `?`, which terrio's other messages leave out of its name.
+/// entry, with what follows the `?`, which terrio's other messages leave out of its name, while
+/// operational dataset paths (`child`, `sibling`) still preserve the full S3 key for I/O.
 #[test]
 fn s3_nodes_are_named_without_what_follows_a_query_in_their_key() {
     let node = |key: &str| Node::S3 { bucket: "bucket".into(), key: key.into() };
     assert_eq!(display_node(&node("dir?X-Amz-Signature=FAKE/sub")), "s3://bucket/dir?<redacted>");
     assert_eq!(display_node(&node("dir/a b.tif")), "s3://bucket/dir/a b.tif");
+    assert_eq!(dataset::child("s3://bucket/dir?v=1", "zarr.json").unwrap(), "s3://bucket/dir?v=1/zarr.json");
+    assert_eq!(dataset::sibling("s3://bucket/dir?v=1/a.tif", "a.tfw").unwrap(), "s3://bucket/dir?v=1/a.tfw");
 }
 
 #[cfg(unix)]
