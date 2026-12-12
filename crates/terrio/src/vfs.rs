@@ -112,22 +112,90 @@ fn invalid_azure_location(name: &str) -> Option<String> {
     name.starts_with("azure+").then(|| format!("'{}...' is not a dataset name: `azure+` marks terrio's own URLs", &name[..6]))
 }
 
-/// How an error names `path`, which [`Location::parse`] reads as a local path: as given, unless it
-/// is written as a location, a URL (`ftp://...`, whose scheme has two characters or more, unlike a
-/// drive letter) or a `/vsi<name>/` virtual file system prefix (`/vsis3_streaming/...`). Such a
-/// name is shown as [`crate::vsi::redact_diagnostic_location`] shows locations, without the
-/// userinfo, query or fragment that may hold its credentials.
-pub(crate) fn shown_local_path(path: &str) -> std::borrow::Cow<'_, str> {
-    let url = path.split_once("://").is_some_and(|(scheme, _)| {
+fn matching_brace(s: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    for (i, b) in s.bytes().enumerate() {
+        match b {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn has_url_scheme(path: &str) -> bool {
+    path.split_once("://").is_some_and(|(scheme, _)| {
         scheme.len() > 1
             && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
             && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-    });
+    })
+}
+
+fn shown_local_path_depth(path: &str, depth: usize) -> std::borrow::Cow<'_, str> {
+    if depth == 0 {
+        return crate::vsi::redact_diagnostic_location(path);
+    }
+    if let Some(rest) = path.strip_prefix("ept://")
+        && (rest.starts_with('/') || has_url_scheme(rest))
+    {
+        return match shown_local_path_depth(rest, depth - 1) {
+            std::borrow::Cow::Borrowed(_) => path.into(),
+            std::borrow::Cow::Owned(s) => format!("ept://{s}").into(),
+        };
+    }
+    if let Some(rest) = path.strip_prefix("/vsizip/") {
+        if let Some(after_open) = rest.strip_prefix('{') {
+            let Some(close) = matching_brace(after_open) else {
+                return crate::vsi::redact_diagnostic_location(path);
+            };
+            let archive = &after_open[..close];
+            let tail = &after_open[close + 1..];
+            return match shown_local_path_depth(archive, depth - 1) {
+                std::borrow::Cow::Borrowed(_) => path.into(),
+                std::borrow::Cow::Owned(s) => format!("/vsizip/{{{s}}}{tail}").into(),
+            };
+        }
+        if let Some(end) = find_archive_end(rest) {
+            let archive = &rest[..end];
+            let tail = &rest[end..];
+            return match shown_local_path_depth(archive, depth - 1) {
+                std::borrow::Cow::Borrowed(_) => path.into(),
+                std::borrow::Cow::Owned(s) => format!("/vsizip/{s}{tail}").into(),
+            };
+        }
+        return crate::vsi::redact_diagnostic_location(path);
+    }
+    if let Some(rest) = path.strip_prefix("/vsisubfile/")
+        && let Ok((_, _, target)) = parse_subfile_spec(rest)
+    {
+        let prefix_len = path.len() - target.len();
+        return match shown_local_path_depth(target, depth - 1) {
+            std::borrow::Cow::Borrowed(_) => path.into(),
+            std::borrow::Cow::Owned(s) => format!("{}{s}", &path[..prefix_len]).into(),
+        };
+    }
     let vsi = path
         .strip_prefix("/vsi")
         .and_then(|rest| rest.split_once('/'))
         .is_some_and(|(name, _)| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
-    if url || vsi { crate::vsi::redact_diagnostic_location(path) } else { path.into() }
+    if has_url_scheme(path) || vsi { crate::vsi::redact_diagnostic_location(path) } else { path.into() }
+}
+
+/// How an error names `path`, which [`Location::parse`] reads as a local path: as given, unless it
+/// is written as a location, a URL (`ftp://...`, whose scheme has two characters or more, unlike a
+/// drive letter) or a `/vsi<name>/` virtual file system prefix (`/vsis3_streaming/...`). Such a
+/// name is shown as [`crate::vsi::redact_diagnostic_location`] shows locations, without the
+/// userinfo, query or fragment that may hold its credentials. Local archive and subfile wrappers
+/// (`/vsizip/{/tmp/a.zip}/member?q`, `/vsisubfile/...`, `ept:///...`) keep literal local archive
+/// and member names while redacting remote archive URLs.
+pub(crate) fn shown_local_path(path: &str) -> std::borrow::Cow<'_, str> {
+    shown_local_path_depth(path, MAX_SUBFILE_DEPTH)
 }
 
 /// Maximum nesting depth for `/vsisubfile/` layers, preventing stack overflow on adversarial
@@ -2091,6 +2159,14 @@ mod tests {
             ("/vsicurl_streaming/https://example.com/a.tif?x=FAKE", "/vsicurl_streaming/https://example.com/a.tif?<redacted>"),
             ("/vsicurl/https://user:FAKE@example.com/a.tif", "/vsicurl/https://example.com/a.tif"),
             ("/vsizip/archive.zip?sig=FAKE/a.tif", "/vsizip/archive.zip?<redacted>"),
+            ("/vsizip/data/archive.zip/cut?token=literal.tif", "/vsizip/data/archive.zip/cut?token=literal.tif"),
+            ("ept:///vsizip/{/tmp/a.zip}/cut?token=literal/ept.json", "ept:///vsizip/{/tmp/a.zip}/cut?token=literal/ept.json"),
+            (
+                "ept:///vsizip/{https://user:FAKE@example.com/a.zip?sig=FAKE}/cut?token=literal/ept.json",
+                "ept:///vsizip/{https://example.com/a.zip?<redacted>}/cut?token=literal/ept.json",
+            ),
+            ("ept://user:FAKE@example.com/ept.json?sig=FAKE", "ept://example.com/ept.json?<redacted>"),
+            ("/vsisubfile/0_10,/tmp/cut?token=literal.tif", "/vsisubfile/0_10,/tmp/cut?token=literal.tif"),
             (
                 "/vsisubfile/0_10,/vsicurl/https://example.com/a.tif?sig=FAKE",
                 "/vsisubfile/0_10,/vsicurl/https://example.com/a.tif?<redacted>",

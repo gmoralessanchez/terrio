@@ -3165,6 +3165,33 @@ mod tests {
             check("write_points(ept_bounds)", ftp, "ftp://example.com/missing/out.las", pointcloud::write_points(&cloud, ftp, &bounded));
             let warning = "'ftp://example.com/missing/out.las': the EPT bounds apply to EPT datasets only, and are ignored";
             assert_eq!(crate::warnings::take(), [warning]);
+            let local_zip_ept = "ept:///vsizip/{/tmp/a.zip}/cut?token=literal/ept.json";
+            check(
+                "EptReader::open(local zip)",
+                local_zip_ept,
+                "/vsizip/{/tmp/a.zip}/cut?token=literal/ept.json",
+                pointcloud::ept::EptReader::open(local_zip_ept).map(drop),
+            );
+            let remote_zip_ept = "ept:///vsizip/{https://user:FAKE-TOKEN@example.com/a.zip?sig=FAKE-TOKEN}/cut?token=literal/ept.json";
+            check(
+                "EptReader::open(remote zip)",
+                remote_zip_ept,
+                "/vsizip/{https://example.com/a.zip?<redacted>}/cut?token=literal/ept.json",
+                pointcloud::ept::EptReader::open(remote_zip_ept).map(drop),
+            );
+            let local_zip_out = "/vsizip/{/tmp/a.zip}/cut?token=literal.out";
+            check("convert(local zip)", local_zip_out, local_zip_out, pointcloud::convert("in.las", local_zip_out, &Default::default()));
+            check("convert(append, local zip)", local_zip_out, local_zip_out, pointcloud::convert("in.las", local_zip_out, &append));
+        }
+        #[cfg(feature = "gdal")]
+        {
+            let ftp_dxf = "ftp://user:FAKE-TOKEN@example.com/missing/out.dxf";
+            check(
+                "write_vector(gdal)",
+                ftp_dxf,
+                "ftp://example.com/missing/out.dxf",
+                super::write_vector(layers, ftp_dxf, &Default::default()),
+            );
         }
         for (call, shown, error) in errors {
             let message = error.to_string();
