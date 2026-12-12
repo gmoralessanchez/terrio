@@ -137,54 +137,32 @@ fn has_url_scheme(path: &str) -> bool {
     })
 }
 
-fn shown_local_path_depth(path: &str, depth: usize) -> std::borrow::Cow<'_, str> {
+fn has_vsi_prefix(path: &str) -> bool {
+    path.strip_prefix("/vsi")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(name, _)| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+}
+
+/// Whether `path` names a local file directly or through local `/vsizip/`, `/vsisubfile/`, or
+/// `ept:///` wrappers (as opposed to a remote URL or other `/vsi` location). Exhausting `depth`
+/// conservatively returns `false` so deeply nested adversarial inputs still go through redaction.
+fn is_local_name(path: &str, depth: usize) -> bool {
     if depth == 0 {
-        return crate::vsi::redact_diagnostic_location(path);
+        return false;
     }
-    if let Some(rest) = path.strip_prefix("ept://")
-        && (rest.starts_with('/') || has_url_scheme(rest))
-    {
-        return match shown_local_path_depth(rest, depth - 1) {
-            std::borrow::Cow::Borrowed(_) => path.into(),
-            std::borrow::Cow::Owned(s) => format!("ept://{s}").into(),
-        };
+    if let Some(rest) = path.strip_prefix("ept://") {
+        return rest.starts_with('/') && is_local_name(rest, depth - 1);
     }
     if let Some(rest) = path.strip_prefix("/vsizip/") {
         if let Some(after_open) = rest.strip_prefix('{') {
-            let Some(close) = matching_brace(after_open) else {
-                return crate::vsi::redact_diagnostic_location(path);
-            };
-            let archive = &after_open[..close];
-            let tail = &after_open[close + 1..];
-            return match shown_local_path_depth(archive, depth - 1) {
-                std::borrow::Cow::Borrowed(_) => path.into(),
-                std::borrow::Cow::Owned(s) => format!("/vsizip/{{{s}}}{tail}").into(),
-            };
+            return matching_brace(after_open).is_some_and(|close| is_local_name(&after_open[..close], depth - 1));
         }
-        if let Some(end) = find_archive_end(rest) {
-            let archive = &rest[..end];
-            let tail = &rest[end..];
-            return match shown_local_path_depth(archive, depth - 1) {
-                std::borrow::Cow::Borrowed(_) => path.into(),
-                std::borrow::Cow::Owned(s) => format!("/vsizip/{s}{tail}").into(),
-            };
-        }
-        return crate::vsi::redact_diagnostic_location(path);
+        return find_archive_end(rest).is_some_and(|end| is_local_name(&rest[..end], depth - 1));
     }
-    if let Some(rest) = path.strip_prefix("/vsisubfile/")
-        && let Ok((_, _, target)) = parse_subfile_spec(rest)
-    {
-        let prefix_len = path.len() - target.len();
-        return match shown_local_path_depth(target, depth - 1) {
-            std::borrow::Cow::Borrowed(_) => path.into(),
-            std::borrow::Cow::Owned(s) => format!("{}{s}", &path[..prefix_len]).into(),
-        };
+    if let Some(rest) = path.strip_prefix("/vsisubfile/") {
+        return parse_subfile_spec(rest).is_ok_and(|(_, _, target)| is_local_name(target, depth - 1));
     }
-    let vsi = path
-        .strip_prefix("/vsi")
-        .and_then(|rest| rest.split_once('/'))
-        .is_some_and(|(name, _)| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
-    if has_url_scheme(path) || vsi { crate::vsi::redact_diagnostic_location(path) } else { path.into() }
+    !has_url_scheme(path) && !has_vsi_prefix(path)
 }
 
 /// How an error names `path`, which [`Location::parse`] reads as a local path: as given, unless it
@@ -193,9 +171,9 @@ fn shown_local_path_depth(path: &str, depth: usize) -> std::borrow::Cow<'_, str>
 /// name is shown as [`crate::vsi::redact_diagnostic_location`] shows locations, without the
 /// userinfo, query or fragment that may hold its credentials. Local archive and subfile wrappers
 /// (`/vsizip/{/tmp/a.zip}/member?q`, `/vsisubfile/...`, `ept:///...`) keep literal local archive
-/// and member names while redacting remote archive URLs.
+/// and member names while remote archive locations are redacted whole.
 pub(crate) fn shown_local_path(path: &str) -> std::borrow::Cow<'_, str> {
-    shown_local_path_depth(path, MAX_SUBFILE_DEPTH)
+    if is_local_name(path, MAX_SUBFILE_DEPTH) { path.into() } else { crate::vsi::redact_diagnostic_location(path) }
 }
 
 /// Maximum nesting depth for `/vsisubfile/` layers, preventing stack overflow on adversarial
@@ -2163,8 +2141,9 @@ mod tests {
             ("ept:///vsizip/{/tmp/a.zip}/cut?token=literal/ept.json", "ept:///vsizip/{/tmp/a.zip}/cut?token=literal/ept.json"),
             (
                 "ept:///vsizip/{https://user:FAKE@example.com/a.zip?sig=FAKE}/cut?token=literal/ept.json",
-                "ept:///vsizip/{https://example.com/a.zip?<redacted>}/cut?token=literal/ept.json",
+                "ept:///vsizip/{https://example.com/a.zip?<redacted>",
             ),
+            ("/vsizip/https://user:FAKE@example.com/a.zip/member.tif?sig=FAKE", "/vsizip/https://example.com/a.zip/member.tif?<redacted>"),
             ("ept://user:FAKE@example.com/ept.json?sig=FAKE", "ept://example.com/ept.json?<redacted>"),
             ("/vsisubfile/0_10,/tmp/cut?token=literal.tif", "/vsisubfile/0_10,/tmp/cut?token=literal.tif"),
             (

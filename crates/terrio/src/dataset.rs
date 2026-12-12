@@ -3176,7 +3176,7 @@ mod tests {
             check(
                 "EptReader::open(remote zip)",
                 remote_zip_ept,
-                "/vsizip/{https://example.com/a.zip?<redacted>}/cut?token=literal/ept.json",
+                "/vsizip/{https://example.com/a.zip?<redacted>",
                 pointcloud::ept::EptReader::open(remote_zip_ept).map(drop),
             );
             let local_zip_out = "/vsizip/{/tmp/a.zip}/cut?token=literal.out";
